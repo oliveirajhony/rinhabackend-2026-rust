@@ -27,6 +27,8 @@ const THRESHOLD: f32 = 0.6;
 
 struct Dataset {
     centroids: &'static [[i16; SDIMS]],
+    bbox_min: &'static [[i16; SDIMS]],
+    bbox_max: &'static [[i16; SDIMS]],
     offsets: &'static [u32],
     vecs: &'static [[i16; SDIMS]],
     labels: &'static [u8],
@@ -42,6 +44,8 @@ fn init_dataset(path: &str) {
     let bytes: &'static [u8] = &Box::leak(Box::new(mmap))[..];
 
     assert_eq!(&bytes[0..4], b"RNHA", "bad magic");
+    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    assert_eq!(version, 2, "dataset.bin version mismatch — regenerate via preprocess");
     let nc = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let dims = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
@@ -52,6 +56,10 @@ fn init_dataset(path: &str) {
     let c_len = nc * SDIMS * 2;
     let centroids: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
     off += c_len;
+    let bbox_min: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
+    off += c_len;
+    let bbox_max: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
+    off += c_len;
     let o_len = (nc + 1) * 4;
     let offsets: &[u32] = bytemuck::cast_slice(&bytes[off..off + o_len]);
     off += o_len;
@@ -61,7 +69,7 @@ fn init_dataset(path: &str) {
     let labels = &bytes[off..off + n];
 
     DATASET
-        .set(Dataset { centroids, offsets, vecs, labels })
+        .set(Dataset { centroids, bbox_min, bbox_max, offsets, vecs, labels })
         .ok()
         .expect("dataset already set");
 }
@@ -187,6 +195,21 @@ fn dist_sq(a: &[i16; SDIMS], b: &[i16; SDIMS]) -> i64 {
     }
 }
 
+// Lower bound on dist_sq(q, x) for any x inside the axis-aligned box [bmin, bmax].
+// If lb >= current K-th best, the cell can be skipped without changing the result.
+#[inline]
+fn lb_bbox(q: &[i16; SDIMS], bmin: &[i16; SDIMS], bmax: &[i16; SDIMS]) -> i64 {
+    let mut s = 0i64;
+    for d in 0..SDIMS {
+        let qd = q[d] as i64;
+        let mn = bmin[d] as i64;
+        let mx = bmax[d] as i64;
+        let diff = if qd < mn { mn - qd } else if qd > mx { qd - mx } else { 0 };
+        s += diff * diff;
+    }
+    s
+}
+
 fn vectorize(req: &Request) -> [i16; SDIMS] {
     let mut q = [0i16; SDIMS];
     let (req_min, req_h, req_dow) = parse_dt(req.transaction.requested_at);
@@ -266,9 +289,16 @@ fn score(q: &[i16; SDIMS]) -> u8 {
         return frauds;
     }
 
-    // Borderline (2 or 3): expand into the remaining cells.
+    // Borderline (1..=4): expand into the remaining cells, pruned by each cell's bbox.
+    // After FAST, top_k is full → top_k[K-1].0 is a real bound. Each scan tightens it.
+    let mut worst = top_k[K - 1].0;
     for &(_, ci) in &top_cells[FAST_NPROBE..] {
+        let cu = ci as usize;
+        if lb_bbox(q, &ds.bbox_min[cu], &ds.bbox_max[cu]) >= worst {
+            continue;
+        }
         scan_cell(q, ci, ds, &mut top_k);
+        worst = top_k[K - 1].0;
     }
     top_k.iter().map(|&(_, l)| l).sum()
 }

@@ -177,13 +177,34 @@ fn main() {
         };
     }
 
+    // Per-cluster axis-aligned bounding box (min/max per dim) over the assigned vectors.
+    // Used by main.rs to prune cells whose closest possible point is already worse
+    // than the current K-th neighbor — lossless skip, no recall loss.
+    let mut bbox_min = vec![i16::MAX; NUM_CENTROIDS * SDIMS];
+    let mut bbox_max = vec![i16::MIN; NUM_CENTROIDS * SDIMS];
+    for ci in 0..NUM_CENTROIDS {
+        let start = offsets[ci] as usize;
+        let end = offsets[ci + 1] as usize;
+        for vi in start..end {
+            for d in 0..SDIMS {
+                let v = sorted_vecs[vi * SDIMS + d];
+                let mn = &mut bbox_min[ci * SDIMS + d];
+                if v < *mn { *mn = v; }
+                let mx = &mut bbox_max[ci * SDIMS + d];
+                if v > *mx { *mx = v; }
+            }
+        }
+    }
+
     let mut out = BufWriter::new(File::create(&output).expect("create output"));
     out.write_all(b"RNHA").unwrap();
-    out.write_all(&1u32.to_le_bytes()).unwrap();
+    out.write_all(&2u32.to_le_bytes()).unwrap();
     out.write_all(&(NUM_CENTROIDS as u32).to_le_bytes()).unwrap();
     out.write_all(&(n as u32).to_le_bytes()).unwrap();
     out.write_all(&(SDIMS as u32).to_le_bytes()).unwrap();
     out.write_all(bytemuck::cast_slice(&centroids_i16)).unwrap();
+    out.write_all(bytemuck::cast_slice(&bbox_min)).unwrap();
+    out.write_all(bytemuck::cast_slice(&bbox_max)).unwrap();
     out.write_all(bytemuck::cast_slice(&offsets)).unwrap();
     out.write_all(bytemuck::cast_slice(&sorted_vecs)).unwrap();
     out.write_all(&sorted_labels).unwrap();
