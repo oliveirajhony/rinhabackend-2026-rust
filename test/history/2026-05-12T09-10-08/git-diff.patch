@@ -1,0 +1,133 @@
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore b/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore
+index 7491530..d191a32 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore
+@@ -1,2 +1,6 @@
+ target/
+ dataset.bin
++.claude/settings.local.json
++test/test-data.json
++test/results.json
++test/report.html
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs b/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
+index 814aeab..4c5ab3e 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
+@@ -177,13 +177,34 @@ fn main() {
+         };
+     }
+ 
++    // Per-cluster axis-aligned bounding box (min/max per dim) over the assigned vectors.
++    // Used by main.rs to prune cells whose closest possible point is already worse
++    // than the current K-th neighbor — lossless skip, no recall loss.
++    let mut bbox_min = vec![i16::MAX; NUM_CENTROIDS * SDIMS];
++    let mut bbox_max = vec![i16::MIN; NUM_CENTROIDS * SDIMS];
++    for ci in 0..NUM_CENTROIDS {
++        let start = offsets[ci] as usize;
++        let end = offsets[ci + 1] as usize;
++        for vi in start..end {
++            for d in 0..SDIMS {
++                let v = sorted_vecs[vi * SDIMS + d];
++                let mn = &mut bbox_min[ci * SDIMS + d];
++                if v < *mn { *mn = v; }
++                let mx = &mut bbox_max[ci * SDIMS + d];
++                if v > *mx { *mx = v; }
++            }
++        }
++    }
++
+     let mut out = BufWriter::new(File::create(&output).expect("create output"));
+     out.write_all(b"RNHA").unwrap();
+-    out.write_all(&1u32.to_le_bytes()).unwrap();
++    out.write_all(&2u32.to_le_bytes()).unwrap();
+     out.write_all(&(NUM_CENTROIDS as u32).to_le_bytes()).unwrap();
+     out.write_all(&(n as u32).to_le_bytes()).unwrap();
+     out.write_all(&(SDIMS as u32).to_le_bytes()).unwrap();
+     out.write_all(bytemuck::cast_slice(&centroids_i16)).unwrap();
++    out.write_all(bytemuck::cast_slice(&bbox_min)).unwrap();
++    out.write_all(bytemuck::cast_slice(&bbox_max)).unwrap();
+     out.write_all(bytemuck::cast_slice(&offsets)).unwrap();
+     out.write_all(bytemuck::cast_slice(&sorted_vecs)).unwrap();
+     out.write_all(&sorted_labels).unwrap();
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs b/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+index c6deb77..c140c08 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+@@ -27,6 +27,8 @@ const THRESHOLD: f32 = 0.6;
+ 
+ struct Dataset {
+     centroids: &'static [[i16; SDIMS]],
++    bbox_min: &'static [[i16; SDIMS]],
++    bbox_max: &'static [[i16; SDIMS]],
+     offsets: &'static [u32],
+     vecs: &'static [[i16; SDIMS]],
+     labels: &'static [u8],
+@@ -42,6 +44,8 @@ fn init_dataset(path: &str) {
+     let bytes: &'static [u8] = &Box::leak(Box::new(mmap))[..];
+ 
+     assert_eq!(&bytes[0..4], b"RNHA", "bad magic");
++    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
++    assert_eq!(version, 2, "dataset.bin version mismatch — regenerate via preprocess");
+     let nc = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+     let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+     let dims = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+@@ -52,6 +56,10 @@ fn init_dataset(path: &str) {
+     let c_len = nc * SDIMS * 2;
+     let centroids: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
+     off += c_len;
++    let bbox_min: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
++    off += c_len;
++    let bbox_max: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
++    off += c_len;
+     let o_len = (nc + 1) * 4;
+     let offsets: &[u32] = bytemuck::cast_slice(&bytes[off..off + o_len]);
+     off += o_len;
+@@ -61,7 +69,7 @@ fn init_dataset(path: &str) {
+     let labels = &bytes[off..off + n];
+ 
+     DATASET
+-        .set(Dataset { centroids, offsets, vecs, labels })
++        .set(Dataset { centroids, bbox_min, bbox_max, offsets, vecs, labels })
+         .ok()
+         .expect("dataset already set");
+ }
+@@ -187,6 +195,21 @@ fn dist_sq(a: &[i16; SDIMS], b: &[i16; SDIMS]) -> i64 {
+     }
+ }
+ 
++// Lower bound on dist_sq(q, x) for any x inside the axis-aligned box [bmin, bmax].
++// If lb >= current K-th best, the cell can be skipped without changing the result.
++#[inline]
++fn lb_bbox(q: &[i16; SDIMS], bmin: &[i16; SDIMS], bmax: &[i16; SDIMS]) -> i64 {
++    let mut s = 0i64;
++    for d in 0..SDIMS {
++        let qd = q[d] as i64;
++        let mn = bmin[d] as i64;
++        let mx = bmax[d] as i64;
++        let diff = if qd < mn { mn - qd } else if qd > mx { qd - mx } else { 0 };
++        s += diff * diff;
++    }
++    s
++}
++
+ fn vectorize(req: &Request) -> [i16; SDIMS] {
+     let mut q = [0i16; SDIMS];
+     let (req_min, req_h, req_dow) = parse_dt(req.transaction.requested_at);
+@@ -266,9 +289,16 @@ fn score(q: &[i16; SDIMS]) -> u8 {
+         return frauds;
+     }
+ 
+-    // Borderline (2 or 3): expand into the remaining cells.
++    // Borderline (1..=4): expand into the remaining cells, pruned by each cell's bbox.
++    // After FAST, top_k is full → top_k[K-1].0 is a real bound. Each scan tightens it.
++    let mut worst = top_k[K - 1].0;
+     for &(_, ci) in &top_cells[FAST_NPROBE..] {
++        let cu = ci as usize;
++        if lb_bbox(q, &ds.bbox_min[cu], &ds.bbox_max[cu]) >= worst {
++            continue;
++        }
+         scan_cell(q, ci, ds, &mut top_k);
++        worst = top_k[K - 1].0;
+     }
+     top_k.iter().map(|&(_, l)| l).sum()
+ }

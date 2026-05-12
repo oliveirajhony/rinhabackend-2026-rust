@@ -1,0 +1,695 @@
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore b/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore
+index 7491530..66aea68 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/.gitignore
+@@ -1,2 +1,7 @@
+ target/
+ dataset.bin
++.claude/settings.local.json
++test/test-data.json
++test/results.json
++test/report.html
++test/last-run.log
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.lock b/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.lock
+index ad4d32d..59b0625 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.lock
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.lock
+@@ -21,78 +21,6 @@ dependencies = [
+  "zerocopy",
+ ]
+ 
+-[[package]]
+-name = "async-trait"
+-version = "0.1.89"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9035ad2d096bed7955a320ee7e2230574d28fd3c3a0f186cbea1ff3c7eed5dbb"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn",
+-]
+-
+-[[package]]
+-name = "atomic-waker"
+-version = "1.1.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+-
+-[[package]]
+-name = "axum"
+-version = "0.7.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "edca88bc138befd0323b20752846e6587272d3b03b0343c8ea28a6f819e6e71f"
+-dependencies = [
+- "async-trait",
+- "axum-core",
+- "bytes",
+- "futures-util",
+- "http",
+- "http-body",
+- "http-body-util",
+- "hyper",
+- "hyper-util",
+- "itoa",
+- "matchit",
+- "memchr",
+- "mime",
+- "percent-encoding",
+- "pin-project-lite",
+- "rustversion",
+- "serde",
+- "serde_json",
+- "serde_path_to_error",
+- "serde_urlencoded",
+- "sync_wrapper",
+- "tokio",
+- "tower",
+- "tower-layer",
+- "tower-service",
+- "tracing",
+-]
+-
+-[[package]]
+-name = "axum-core"
+-version = "0.4.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "09f2bd6146b97ae3359fa0cc6d6b376d9539582c7b4220f041a33ec24c226199"
+-dependencies = [
+- "async-trait",
+- "bytes",
+- "futures-util",
+- "http",
+- "http-body",
+- "http-body-util",
+- "mime",
+- "pin-project-lite",
+- "rustversion",
+- "sync_wrapper",
+- "tower-layer",
+- "tower-service",
+- "tracing",
+-]
+-
+ [[package]]
+ name = "bumpalo"
+ version = "3.20.2"
+@@ -154,24 +82,6 @@ dependencies = [
+  "miniz_oxide",
+ ]
+ 
+-[[package]]
+-name = "form_urlencoded"
+-version = "1.2.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+-dependencies = [
+- "percent-encoding",
+-]
+-
+-[[package]]
+-name = "futures-channel"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
+-dependencies = [
+- "futures-core",
+-]
+-
+ [[package]]
+ name = "futures-core"
+ version = "0.3.32"
+@@ -225,86 +135,6 @@ version = "0.17.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+ 
+-[[package]]
+-name = "http"
+-version = "1.4.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e3ba2a386d7f85a81f119ad7498ebe444d2e22c2af0b86b069416ace48b3311a"
+-dependencies = [
+- "bytes",
+- "itoa",
+-]
+-
+-[[package]]
+-name = "http-body"
+-version = "1.0.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184"
+-dependencies = [
+- "bytes",
+- "http",
+-]
+-
+-[[package]]
+-name = "http-body-util"
+-version = "0.1.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a"
+-dependencies = [
+- "bytes",
+- "futures-core",
+- "http",
+- "http-body",
+- "pin-project-lite",
+-]
+-
+-[[package]]
+-name = "httparse"
+-version = "1.10.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+-
+-[[package]]
+-name = "httpdate"
+-version = "1.0.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+-
+-[[package]]
+-name = "hyper"
+-version = "1.9.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6299f016b246a94207e63da54dbe807655bf9e00044f73ded42c3ac5305fbcca"
+-dependencies = [
+- "atomic-waker",
+- "bytes",
+- "futures-channel",
+- "futures-core",
+- "http",
+- "http-body",
+- "httparse",
+- "httpdate",
+- "itoa",
+- "pin-project-lite",
+- "smallvec",
+- "tokio",
+-]
+-
+-[[package]]
+-name = "hyper-util"
+-version = "0.1.20"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0"
+-dependencies = [
+- "bytes",
+- "http",
+- "http-body",
+- "hyper",
+- "pin-project-lite",
+- "tokio",
+- "tower-service",
+-]
+-
+ [[package]]
+ name = "indexmap"
+ version = "2.14.0"
+@@ -339,18 +169,6 @@ version = "0.2.186"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+ 
+-[[package]]
+-name = "log"
+-version = "0.4.29"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
+-
+-[[package]]
+-name = "matchit"
+-version = "0.7.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
+-
+ [[package]]
+ name = "memchr"
+ version = "2.8.0"
+@@ -366,12 +184,6 @@ dependencies = [
+  "libc",
+ ]
+ 
+-[[package]]
+-name = "mime"
+-version = "0.3.17"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
+-
+ [[package]]
+ name = "miniz_oxide"
+ version = "0.8.9"
+@@ -419,12 +231,6 @@ version = "1.21.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+ 
+-[[package]]
+-name = "percent-encoding"
+-version = "2.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+-
+ [[package]]
+ name = "pin-project-lite"
+ version = "0.2.17"
+@@ -553,7 +359,6 @@ checksum = "cadadef317c2f20755a64d7fdc48f9e7178ee6b0e1f7fce33fa60f1d68a276e6"
+ name = "rinha-2026"
+ version = "0.1.0"
+ dependencies = [
+- "axum",
+  "bytemuck",
+  "flate2",
+  "memmap2",
+@@ -599,12 +404,6 @@ version = "1.0.22"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
+ 
+-[[package]]
+-name = "ryu"
+-version = "1.0.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+-
+ [[package]]
+ name = "serde"
+ version = "1.0.228"
+@@ -648,29 +447,6 @@ dependencies = [
+  "zmij",
+ ]
+ 
+-[[package]]
+-name = "serde_path_to_error"
+-version = "0.1.20"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+-dependencies = [
+- "itoa",
+- "serde",
+- "serde_core",
+-]
+-
+-[[package]]
+-name = "serde_urlencoded"
+-version = "0.7.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+-dependencies = [
+- "form_urlencoded",
+- "itoa",
+- "ryu",
+- "serde",
+-]
+-
+ [[package]]
+ name = "simd-adler32"
+ version = "0.3.9"
+@@ -689,12 +465,6 @@ version = "0.4.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+ 
+-[[package]]
+-name = "smallvec"
+-version = "1.15.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+-
+ [[package]]
+ name = "socket2"
+ version = "0.6.3"
+@@ -755,12 +525,6 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
+-[[package]]
+-name = "sync_wrapper"
+-version = "1.0.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
+-
+ [[package]]
+ name = "thiserror"
+ version = "2.0.18"
+@@ -822,54 +586,6 @@ dependencies = [
+  "syn",
+ ]
+ 
+-[[package]]
+-name = "tower"
+-version = "0.5.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4"
+-dependencies = [
+- "futures-core",
+- "futures-util",
+- "pin-project-lite",
+- "sync_wrapper",
+- "tokio",
+- "tower-layer",
+- "tower-service",
+- "tracing",
+-]
+-
+-[[package]]
+-name = "tower-layer"
+-version = "0.3.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
+-
+-[[package]]
+-name = "tower-service"
+-version = "0.3.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
+-
+-[[package]]
+-name = "tracing"
+-version = "0.1.44"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+-dependencies = [
+- "log",
+- "pin-project-lite",
+- "tracing-core",
+-]
+-
+-[[package]]
+-name = "tracing-core"
+-version = "0.1.36"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+-dependencies = [
+- "once_cell",
+-]
+-
+ [[package]]
+ name = "unicode-ident"
+ version = "1.0.24"
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.toml b/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.toml
+index 0d87760..c3bd1ad 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.toml
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/Cargo.toml
+@@ -4,8 +4,7 @@ version = "0.1.0"
+ edition = "2021"
+ 
+ [dependencies]
+-axum = "0.7"
+-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
++tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+ sonic-rs = "0.5"
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs b/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
+index 814aeab..4c5ab3e 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
+@@ -177,13 +177,34 @@ fn main() {
+         };
+     }
+ 
++    // Per-cluster axis-aligned bounding box (min/max per dim) over the assigned vectors.
++    // Used by main.rs to prune cells whose closest possible point is already worse
++    // than the current K-th neighbor — lossless skip, no recall loss.
++    let mut bbox_min = vec![i16::MAX; NUM_CENTROIDS * SDIMS];
++    let mut bbox_max = vec![i16::MIN; NUM_CENTROIDS * SDIMS];
++    for ci in 0..NUM_CENTROIDS {
++        let start = offsets[ci] as usize;
++        let end = offsets[ci + 1] as usize;
++        for vi in start..end {
++            for d in 0..SDIMS {
++                let v = sorted_vecs[vi * SDIMS + d];
++                let mn = &mut bbox_min[ci * SDIMS + d];
++                if v < *mn { *mn = v; }
++                let mx = &mut bbox_max[ci * SDIMS + d];
++                if v > *mx { *mx = v; }
++            }
++        }
++    }
++
+     let mut out = BufWriter::new(File::create(&output).expect("create output"));
+     out.write_all(b"RNHA").unwrap();
+-    out.write_all(&1u32.to_le_bytes()).unwrap();
++    out.write_all(&2u32.to_le_bytes()).unwrap();
+     out.write_all(&(NUM_CENTROIDS as u32).to_le_bytes()).unwrap();
+     out.write_all(&(n as u32).to_le_bytes()).unwrap();
+     out.write_all(&(SDIMS as u32).to_le_bytes()).unwrap();
+     out.write_all(bytemuck::cast_slice(&centroids_i16)).unwrap();
++    out.write_all(bytemuck::cast_slice(&bbox_min)).unwrap();
++    out.write_all(bytemuck::cast_slice(&bbox_max)).unwrap();
+     out.write_all(bytemuck::cast_slice(&offsets)).unwrap();
+     out.write_all(bytemuck::cast_slice(&sorted_vecs)).unwrap();
+     out.write_all(&sorted_labels).unwrap();
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs b/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+index c6deb77..96986db 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+@@ -3,15 +3,9 @@ use std::sync::OnceLock;
+ #[cfg(target_arch = "x86_64")]
+ use std::arch::x86_64::*;
+ 
+-use axum::{
+-    body::Bytes,
+-    http::header,
+-    response::IntoResponse,
+-    routing::{get, post},
+-    Router,
+-};
+ use memmap2::{Mmap, MmapOptions};
+ use serde::Deserialize;
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
+ 
+ const SDIMS: usize = 16;          // stored dims = 14 logical + 2 zero padding (256-bit SIMD friendly)
+ const SCALE: f32 = 32000.0;
+@@ -20,13 +14,18 @@ const SENTINEL: i16 = -32000;
+ const NUM_CENTROIDS: usize = 4096;
+ // 2-stage adaptive probe: most queries decided by FAST cells (clear majority).
+ // Only borderline cases pay for FULL scan.
+-const FAST_NPROBE: usize = 14;
+-const FULL_NPROBE: usize = 80;
++// Measurements (instrumented build, 54k requests): FAST decides 96%, bbox prunes
++// 91% of FULL cells. So FULL_NPROBE can be raised almost for free; FAST_NPROBE
++// dominates per-request CPU since every request scans those cells.
++const FAST_NPROBE: usize = 20;
++const FULL_NPROBE: usize = 150;
+ const K: usize = 5;
+ const THRESHOLD: f32 = 0.6;
+ 
+ struct Dataset {
+     centroids: &'static [[i16; SDIMS]],
++    bbox_min: &'static [[i16; SDIMS]],
++    bbox_max: &'static [[i16; SDIMS]],
+     offsets: &'static [u32],
+     vecs: &'static [[i16; SDIMS]],
+     labels: &'static [u8],
+@@ -42,6 +41,8 @@ fn init_dataset(path: &str) {
+     let bytes: &'static [u8] = &Box::leak(Box::new(mmap))[..];
+ 
+     assert_eq!(&bytes[0..4], b"RNHA", "bad magic");
++    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
++    assert_eq!(version, 2, "dataset.bin version mismatch — regenerate via preprocess");
+     let nc = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+     let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+     let dims = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+@@ -52,6 +53,10 @@ fn init_dataset(path: &str) {
+     let c_len = nc * SDIMS * 2;
+     let centroids: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
+     off += c_len;
++    let bbox_min: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
++    off += c_len;
++    let bbox_max: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
++    off += c_len;
+     let o_len = (nc + 1) * 4;
+     let offsets: &[u32] = bytemuck::cast_slice(&bytes[off..off + o_len]);
+     off += o_len;
+@@ -61,7 +66,7 @@ fn init_dataset(path: &str) {
+     let labels = &bytes[off..off + n];
+ 
+     DATASET
+-        .set(Dataset { centroids, offsets, vecs, labels })
++        .set(Dataset { centroids, bbox_min, bbox_max, offsets, vecs, labels })
+         .ok()
+         .expect("dataset already set");
+ }
+@@ -187,6 +192,21 @@ fn dist_sq(a: &[i16; SDIMS], b: &[i16; SDIMS]) -> i64 {
+     }
+ }
+ 
++// Lower bound on dist_sq(q, x) for any x inside the axis-aligned box [bmin, bmax].
++// If lb >= current K-th best, the cell can be skipped without changing the result.
++#[inline]
++fn lb_bbox(q: &[i16; SDIMS], bmin: &[i16; SDIMS], bmax: &[i16; SDIMS]) -> i64 {
++    let mut s = 0i64;
++    for d in 0..SDIMS {
++        let qd = q[d] as i64;
++        let mn = bmin[d] as i64;
++        let mx = bmax[d] as i64;
++        let diff = if qd < mn { mn - qd } else if qd > mx { qd - mx } else { 0 };
++        s += diff * diff;
++    }
++    s
++}
++
+ fn vectorize(req: &Request) -> [i16; SDIMS] {
+     let mut q = [0i16; SDIMS];
+     let (req_min, req_h, req_dow) = parse_dt(req.transaction.requested_at);
+@@ -266,39 +286,122 @@ fn score(q: &[i16; SDIMS]) -> u8 {
+         return frauds;
+     }
+ 
+-    // Borderline (2 or 3): expand into the remaining cells.
++    // Borderline (1..=4): expand into the remaining cells, pruned by each cell's bbox.
++    // After FAST, top_k is full → top_k[K-1].0 is a real bound. Each scan tightens it.
++    let mut worst = top_k[K - 1].0;
+     for &(_, ci) in &top_cells[FAST_NPROBE..] {
++        let cu = ci as usize;
++        if lb_bbox(q, &ds.bbox_min[cu], &ds.bbox_max[cu]) >= worst {
++            continue;
++        }
+         scan_cell(q, ci, ds, &mut top_k);
++        worst = top_k[K - 1].0;
+     }
+     top_k.iter().map(|&(_, l)| l).sum()
+ }
+ 
+-const RESPONSES: [&str; 6] = [
+-    r#"{"approved":true,"fraud_score":0}"#,    // 0/5
+-    r#"{"approved":true,"fraud_score":0.2}"#,  // 1/5
+-    r#"{"approved":true,"fraud_score":0.4}"#,  // 2/5
+-    r#"{"approved":false,"fraud_score":0.6}"#, // 3/5
+-    r#"{"approved":false,"fraud_score":0.8}"#, // 4/5
+-    r#"{"approved":false,"fraud_score":1}"#,   // 5/5
++// THRESHOLD = 0.6 → approved if frauds (out of K=5) is 0, 1 or 2.
++const _: () = assert!(K == 5 && THRESHOLD == 0.6);
++
++// Pre-built HTTP/1.1 responses: status + headers + body in one slice, written in a
++// single write_all per request. Content-length is hardcoded to match the body.
++const FRAUD_RESPONSES: [&[u8]; 6] = [
++    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 33\r\n\r\n{\"approved\":true,\"fraud_score\":0}",
++    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 35\r\n\r\n{\"approved\":true,\"fraud_score\":0.2}",
++    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 35\r\n\r\n{\"approved\":true,\"fraud_score\":0.4}",
++    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 36\r\n\r\n{\"approved\":false,\"fraud_score\":0.6}",
++    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 36\r\n\r\n{\"approved\":false,\"fraud_score\":0.8}",
++    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 34\r\n\r\n{\"approved\":false,\"fraud_score\":1}",
+ ];
+ 
+-async fn ready() -> &'static str { "ok" }
++const READY_RESPONSE: &[u8] =
++    b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nok";
+ 
+-// THRESHOLD = 0.6 → approved if frauds (out of K=5) is 0, 1 or 2.
+-const _: () = assert!(K == 5 && THRESHOLD == 0.6);
++const NOT_FOUND_RESPONSE: &[u8] =
++    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
+ 
+-async fn fraud_score(body: Bytes) -> impl IntoResponse {
+-    let frauds = match sonic_rs::from_slice::<Request>(&body) {
+-        // Parse failed → reply 200 with the most lenient fallback so it counts as a
+-        // false-positive/negative (weight 1 or 3), not an HTTP error (weight 5).
+-        Err(_) => 0u8,
+-        Ok(req) => {
+-            let q = vectorize(&req);
+-            score(&q)
++#[inline]
++fn find_headers_end(buf: &[u8]) -> Option<usize> {
++    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
++}
++
++// Case-insensitive scan for `content-length: N` in the header block. The k6 client
++// always sends this header in lowercase, but we tolerate any case.
++#[inline]
++fn parse_content_length(headers: &[u8]) -> usize {
++    const NEEDLE: &[u8] = b"content-length:";
++    let n = NEEDLE.len();
++    if headers.len() < n { return 0; }
++    let mut i = 0;
++    while i + n <= headers.len() {
++        let mut ok = true;
++        for j in 0..n {
++            if headers[i + j].to_ascii_lowercase() != NEEDLE[j] {
++                ok = false;
++                break;
++            }
+         }
+-    };
+-    let body = RESPONSES[frauds.min(5) as usize];
+-    ([(header::CONTENT_TYPE, "application/json")], body)
++        if ok {
++            let mut j = i + n;
++            while j < headers.len() && (headers[j] == b' ' || headers[j] == b'\t') {
++                j += 1;
++            }
++            let mut x = 0usize;
++            while j < headers.len() && headers[j].is_ascii_digit() {
++                x = x * 10 + (headers[j] - b'0') as usize;
++                j += 1;
++            }
++            return x;
++        }
++        i += 1;
++    }
++    0
++}
++
++async fn handle_conn(mut socket: tokio::net::TcpStream) {
++    let _ = socket.set_nodelay(true);
++    let mut buf: Vec<u8> = Vec::with_capacity(4096);
++    let mut chunk = [0u8; 2048];
++
++    loop {
++        let header_end = loop {
++            if let Some(p) = find_headers_end(&buf) {
++                break p;
++            }
++            match socket.read(&mut chunk).await {
++                Ok(0) | Err(_) => return,
++                Ok(n) => buf.extend_from_slice(&chunk[..n]),
++            }
++        };
++        let cl = parse_content_length(&buf[..header_end]);
++        while buf.len() < header_end + cl {
++            match socket.read(&mut chunk).await {
++                Ok(0) | Err(_) => return,
++                Ok(n) => buf.extend_from_slice(&chunk[..n]),
++            }
++        }
++
++        let response: &[u8] = if buf.starts_with(b"POST") {
++            let body = &buf[header_end..header_end + cl];
++            let frauds = match sonic_rs::from_slice::<Request>(body) {
++                // Parse failed → most lenient fallback so it counts as a FP/FN
++                // (weight 1 or 3), not an HTTP error (weight 5).
++                Err(_) => 0u8,
++                Ok(req) => score(&vectorize(&req)),
++            };
++            FRAUD_RESPONSES[frauds.min(5) as usize]
++        } else if buf.starts_with(b"GET ") {
++            READY_RESPONSE
++        } else {
++            NOT_FOUND_RESPONSE
++        };
++
++        if socket.write_all(response).await.is_err() {
++            return;
++        }
++
++        buf.drain(..header_end + cl);
++    }
+ }
+ 
+ #[tokio::main(flavor = "current_thread")]
+@@ -307,10 +410,13 @@ async fn main() {
+     init_dataset(&path);
+ 
+     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+-    let app = Router::new()
+-        .route("/ready", get(ready))
+-        .route("/fraud-score", post(fraud_score));
+-
+     let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
+-    axum::serve(listener, app).await.unwrap();
++
++    loop {
++        let (socket, _) = match listener.accept().await {
++            Ok(p) => p,
++            Err(_) => continue,
++        };
++        tokio::spawn(handle_conn(socket));
++    }
+ }

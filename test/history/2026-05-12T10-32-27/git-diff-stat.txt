@@ -1,0 +1,8 @@
+ .../rinha-backend-2026/rinha-2026-rust/.gitignore  |   5 +
+ .../rinha-backend-2026/rinha-2026-rust/Cargo.lock  | 284 ---------------------
+ .../rinha-backend-2026/rinha-2026-rust/Cargo.toml  |   3 +-
+ .../rinha-backend-2026/rinha-2026-rust/Dockerfile  |   1 +
+ .../rinha-2026-rust/docker-compose.yml             |   8 +-
+ .../rinha-2026-rust/src/bin/preprocess.rs          |  23 +-
+ .../rinha-backend-2026/rinha-2026-rust/src/main.rs | 180 ++++++++++---
+ 7 files changed, 177 insertions(+), 327 deletions(-)

@@ -1,2 +1,9 @@
 target/
 dataset.bin
+.claude/settings.local.json
+test/test-data.json
+test/results.json
+test/report.html
+test/last-run.log
+test/history/*/report.html
+test/history/*/k6.log
