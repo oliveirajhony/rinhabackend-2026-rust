@@ -6,8 +6,9 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::Deserialize;
 
-const LDIMS: usize = 14; // logical dims in the payload
-const SDIMS: usize = 16; // stored dims (padded so 8×i16 SIMD lanes fit cleanly)
+const DIM: usize = 14;            // logical dims stored in blocks
+const SDIMS: usize = 16;          // SIMD-padded internal dim count used only inside k-means
+const BLOCK_SIZE: usize = 8;
 const SCALE: f32 = 32000.0;
 const SENTINEL: i16 = -32000;
 const NUM_CENTROIDS: usize = 4096;
@@ -17,7 +18,7 @@ const KMEANS_SEED: u64 = 0xdeadbeef_cafebabe;
 
 #[derive(Deserialize)]
 struct Record {
-    vector: [f32; LDIMS],
+    vector: [f32; DIM],
     label: String,
 }
 
@@ -119,96 +120,95 @@ fn main() {
         .expect("usage: preprocess <references.json.gz> [out.bin]");
     let output = std::env::args().nth(2).unwrap_or_else(|| "dataset.bin".into());
 
-    eprintln!("[1/4] loading {input}");
+    eprintln!("[1/5] loading {input}");
     let f = File::open(&input).expect("open input");
     let rdr = BufReader::new(GzDecoder::new(f));
     let records: Vec<Record> = serde_json::from_reader(rdr).expect("parse json");
     let n = records.len();
     eprintln!("      {n} records");
 
-    eprintln!("[2/4] quantizing (logical={LDIMS}, stored={SDIMS} for SIMD padding)");
+    eprintln!("[2/5] quantizing (DIM={DIM}, SDIMS={SDIMS} k-means pad)");
     let mut data = vec![0i16; n * SDIMS];
     let mut labels = vec![0u8; n];
     for (i, r) in records.iter().enumerate() {
-        for d in 0..LDIMS {
+        for d in 0..DIM {
             data[i * SDIMS + d] = quantize(r.vector[d]);
         }
         labels[i] = (r.label == "fraud") as u8;
     }
     drop(records);
 
-    eprintln!("[3/4] k-means k={NUM_CENTROIDS} on {SAMPLE_SIZE} sample, {KMEANS_ITERS} iters");
-    let centroids = kmeans(&data, n, NUM_CENTROIDS);
+    eprintln!("[3/5] k-means k={NUM_CENTROIDS} on {SAMPLE_SIZE} sample, {KMEANS_ITERS} iters");
+    let centroids_kmeans = kmeans(&data, n, NUM_CENTROIDS);
 
-    eprintln!("[4/4] assigning all {n} vectors and writing {output}");
+    eprintln!("[4/5] assigning all {n} vectors");
     let mut assignments = vec![0u16; n];
     for i in 0..n {
         let point = &data[i * SDIMS..(i + 1) * SDIMS];
-        assignments[i] = nearest(point, &centroids, NUM_CENTROIDS) as u16;
+        assignments[i] = nearest(point, &centroids_kmeans, NUM_CENTROIDS) as u16;
     }
 
-    let mut counts = vec![0u32; NUM_CENTROIDS];
-    for &c in &assignments {
-        counts[c as usize] += 1;
-    }
-    let mut offsets = vec![0u32; NUM_CENTROIDS + 1];
-    for i in 0..NUM_CENTROIDS {
-        offsets[i + 1] = offsets[i] + counts[i];
+    eprintln!("[5/5] building block-major layout and writing {output}");
+    // Group vectors by cluster.
+    let mut cluster_vecs: Vec<Vec<usize>> = vec![Vec::new(); NUM_CENTROIDS];
+    for (i, &a) in assignments.iter().enumerate() {
+        cluster_vecs[a as usize].push(i);
     }
 
-    let mut sorted_vecs = vec![0i16; n * SDIMS];
-    let mut sorted_labels = vec![0u8; n];
-    let mut cur = offsets.clone();
-    for i in 0..n {
-        let c = assignments[i] as usize;
-        let pos = cur[c] as usize;
-        cur[c] += 1;
-        sorted_vecs[pos * SDIMS..(pos + 1) * SDIMS]
-            .copy_from_slice(&data[i * SDIMS..(i + 1) * SDIMS]);
-        sorted_labels[pos] = labels[i];
-    }
-
-    let mut centroids_i16 = vec![0i16; NUM_CENTROIDS * SDIMS];
-    for (i, &c) in centroids.iter().enumerate() {
-        centroids_i16[i] = if c < 0.0 {
-            SENTINEL
-        } else {
-            (c.clamp(0.0, 1.0) * SCALE) as i16
-        };
-    }
-
-    // Per-cluster axis-aligned bounding box (min/max per dim) over the assigned vectors.
-    // Used by main.rs to prune cells whose closest possible point is already worse
-    // than the current K-th neighbor — lossless skip, no recall loss.
-    let mut bbox_min = vec![i16::MAX; NUM_CENTROIDS * SDIMS];
-    let mut bbox_max = vec![i16::MIN; NUM_CENTROIDS * SDIMS];
+    // Block offsets in BLOCK units (one block holds BLOCK_SIZE vectors).
+    let mut block_offsets = vec![0u32; NUM_CENTROIDS + 1];
     for ci in 0..NUM_CENTROIDS {
-        let start = offsets[ci] as usize;
-        let end = offsets[ci + 1] as usize;
-        for vi in start..end {
-            for d in 0..SDIMS {
-                let v = sorted_vecs[vi * SDIMS + d];
-                let mn = &mut bbox_min[ci * SDIMS + d];
-                if v < *mn { *mn = v; }
-                let mx = &mut bbox_max[ci * SDIMS + d];
-                if v > *mx { *mx = v; }
+        let n_blocks = (cluster_vecs[ci].len() + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        block_offsets[ci + 1] = block_offsets[ci] + n_blocks as u32;
+    }
+    let total_blocks = block_offsets[NUM_CENTROIDS] as usize;
+    let padded_n = total_blocks * BLOCK_SIZE;
+    eprintln!("      total_blocks: {total_blocks}, padded_n: {padded_n}");
+
+    // Block storage: total_blocks × DIM × BLOCK_SIZE i16 values.
+    // Layout within a block: 8 values of dim 0, then 8 of dim 1, ..., then 8 of dim 13.
+    // This lets the scanner do ONE 8-lane SIMD load per dim and process 8 vectors at once.
+    // Empty slots in the last block of a cluster stay at i16::MAX → far from any real query.
+    let mut blocks_i16 = vec![i16::MAX; total_blocks * DIM * BLOCK_SIZE];
+    let mut labels_padded = vec![0u8; padded_n];
+
+    for ci in 0..NUM_CENTROIDS {
+        let block_start = block_offsets[ci] as usize;
+        let vecs = &cluster_vecs[ci];
+        for (idx, &vi) in vecs.iter().enumerate() {
+            let block_idx = block_start + idx / BLOCK_SIZE;
+            let slot = idx % BLOCK_SIZE;
+            for d in 0..DIM {
+                blocks_i16[block_idx * DIM * BLOCK_SIZE + d * BLOCK_SIZE + slot] =
+                    data[vi * SDIMS + d];
             }
+            labels_padded[block_idx * BLOCK_SIZE + slot] = labels[vi];
+        }
+    }
+
+    // Centroids in f32 dim-major layout (DIM × NUM_CENTROIDS).
+    // k-means sums are in i16-quantized scale (sums of i16 → f32 mean still in [0, SCALE]);
+    // dividing by SCALE gives the original [0, 1] (or negative for sentinel) range, so the
+    // f32 distance² is in the same units as the block scan (also dequantized via × 1/SCALE).
+    let mut centroids_t = vec![0.0f32; DIM * NUM_CENTROIDS];
+    for ci in 0..NUM_CENTROIDS {
+        for d in 0..DIM {
+            centroids_t[d * NUM_CENTROIDS + ci] = centroids_kmeans[ci * SDIMS + d] / SCALE;
         }
     }
 
     let mut out = BufWriter::new(File::create(&output).expect("create output"));
     out.write_all(b"RNHA").unwrap();
-    out.write_all(&2u32.to_le_bytes()).unwrap();
+    out.write_all(&3u32.to_le_bytes()).unwrap();
     out.write_all(&(NUM_CENTROIDS as u32).to_le_bytes()).unwrap();
-    out.write_all(&(n as u32).to_le_bytes()).unwrap();
-    out.write_all(&(SDIMS as u32).to_le_bytes()).unwrap();
-    out.write_all(bytemuck::cast_slice(&centroids_i16)).unwrap();
-    out.write_all(bytemuck::cast_slice(&bbox_min)).unwrap();
-    out.write_all(bytemuck::cast_slice(&bbox_max)).unwrap();
-    out.write_all(bytemuck::cast_slice(&offsets)).unwrap();
-    out.write_all(bytemuck::cast_slice(&sorted_vecs)).unwrap();
-    out.write_all(&sorted_labels).unwrap();
+    out.write_all(&(total_blocks as u32).to_le_bytes()).unwrap();
+    out.write_all(&(DIM as u32).to_le_bytes()).unwrap();
+    out.write_all(&(BLOCK_SIZE as u32).to_le_bytes()).unwrap();
+    out.write_all(bytemuck::cast_slice(&centroids_t)).unwrap();
+    out.write_all(bytemuck::cast_slice(&block_offsets)).unwrap();
+    out.write_all(bytemuck::cast_slice(&blocks_i16)).unwrap();
+    out.write_all(&labels_padded).unwrap();
     out.flush().unwrap();
 
-    eprintln!("done: {n} vectors in {NUM_CENTROIDS} cells");
+    eprintln!("done: {n} vectors in {NUM_CENTROIDS} clusters, {total_blocks} blocks");
 }

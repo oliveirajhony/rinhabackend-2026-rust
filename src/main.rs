@@ -1,72 +1,65 @@
 use std::sync::OnceLock;
 
-#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
 use memmap2::{Mmap, MmapOptions};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const SDIMS: usize = 16;          // stored dims = 14 logical + 2 zero padding (256-bit SIMD friendly)
+const DIM: usize = 14;
+const BLOCK_SIZE: usize = 8;
 const SCALE: f32 = 32000.0;
-const SCALE_I16: i16 = 32000;
-const SENTINEL: i16 = -32000;
+const SCALE_INV: f32 = 1.0 / SCALE;
+const SENTINEL_F32: f32 = -1.0; // matches preprocess SENTINEL=-32000 dequantized
 const NUM_CENTROIDS: usize = 4096;
-// 2-stage adaptive probe: most queries decided by FAST cells (clear majority).
-// Only borderline cases pay for FULL scan.
-// Measurements (instrumented build, 54k requests): FAST decides 96%, bbox prunes
-// 91% of FULL cells. So FULL_NPROBE can be raised almost for free; FAST_NPROBE
-// dominates per-request CPU since every request scans those cells.
+// FAST decides 96% of requests (measured); FULL only fires when borderline.
+// Without bbox prune, FULL_NPROBE stays larger because each cluster scan is faster
+// now (block-major SIMD + early exit). FULL >= FAST is required by the score loop.
 const FAST_NPROBE: usize = 26;
-const FULL_NPROBE: usize = 150;
+const FULL_NPROBE: usize = 80;
 const K: usize = 5;
 const THRESHOLD: f32 = 0.6;
 
 struct Dataset {
-    centroids: &'static [[i16; SDIMS]],
-    bbox_min: &'static [[i16; SDIMS]],
-    bbox_max: &'static [[i16; SDIMS]],
-    offsets: &'static [u32],
-    vecs: &'static [[i16; SDIMS]],
-    labels: &'static [u8],
+    centroids: &'static [f32],   // DIM × NUM_CENTROIDS in dim-major layout
+    offsets: &'static [u32],      // NUM_CENTROIDS + 1, values in BLOCK units
+    blocks: &'static [i16],       // total_blocks × DIM × BLOCK_SIZE (dim-major inside block)
+    labels: &'static [u8],        // total_blocks × BLOCK_SIZE
 }
 
 static DATASET: OnceLock<Dataset> = OnceLock::new();
 
 fn init_dataset(path: &str) {
     let f = std::fs::File::open(path).expect("open dataset");
-    // populate() = MAP_POPULATE: prefault all pages synchronously so the first
-    // load spike doesn't trigger storms of page faults under contention.
     let mmap: Mmap = unsafe { MmapOptions::new().populate().map(&f).expect("mmap dataset") };
     let bytes: &'static [u8] = &Box::leak(Box::new(mmap))[..];
 
     assert_eq!(&bytes[0..4], b"RNHA", "bad magic");
     let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-    assert_eq!(version, 2, "dataset.bin version mismatch — regenerate via preprocess");
+    assert_eq!(version, 3, "dataset.bin version mismatch — regenerate via preprocess");
     let nc = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-    let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    let dims = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    let total_blocks = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let dim = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    let bs = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
     assert_eq!(nc, NUM_CENTROIDS);
-    assert_eq!(dims, SDIMS);
+    assert_eq!(dim, DIM);
+    assert_eq!(bs, BLOCK_SIZE);
 
-    let mut off = 20;
-    let c_len = nc * SDIMS * 2;
-    let centroids: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
+    let mut off = 24;
+    let c_len = DIM * NUM_CENTROIDS * 4;
+    let centroids: &[f32] = bytemuck::cast_slice(&bytes[off..off + c_len]);
     off += c_len;
-    let bbox_min: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
-    off += c_len;
-    let bbox_max: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + c_len]);
-    off += c_len;
-    let o_len = (nc + 1) * 4;
+    let o_len = (NUM_CENTROIDS + 1) * 4;
     let offsets: &[u32] = bytemuck::cast_slice(&bytes[off..off + o_len]);
     off += o_len;
-    let v_len = n * SDIMS * 2;
-    let vecs: &[[i16; SDIMS]] = bytemuck::cast_slice(&bytes[off..off + v_len]);
-    off += v_len;
-    let labels = &bytes[off..off + n];
+    let b_len = total_blocks * DIM * BLOCK_SIZE * 2;
+    let blocks: &[i16] = bytemuck::cast_slice(&bytes[off..off + b_len]);
+    off += b_len;
+    let l_len = total_blocks * BLOCK_SIZE;
+    let labels = &bytes[off..off + l_len];
 
     DATASET
-        .set(Dataset { centroids, bbox_min, bbox_max, offsets, vecs, labels })
+        .set(Dataset { centroids, offsets, blocks, labels })
         .ok()
         .expect("dataset already set");
 }
@@ -93,11 +86,6 @@ struct Merchant<'a> { #[serde(borrow)] id: &'a str, #[serde(borrow)] mcc: &'a st
 struct Terminal { is_online: bool, card_present: bool, km_from_home: f32 }
 #[derive(Deserialize)]
 struct LastTx<'a> { #[serde(borrow)] timestamp: &'a str, km_from_current: f32 }
-
-#[inline(always)]
-fn quantize(v: f32) -> i16 {
-    if v < 0.0 { SENTINEL } else { (v.clamp(0.0, 1.0) * SCALE) as i16 }
-}
 
 #[inline]
 fn digits(b: &[u8]) -> u32 {
@@ -139,175 +127,198 @@ fn mcc_risk(mcc: &str) -> f32 {
     }
 }
 
-// AVX2 dist_sq: 16 × i16 → i64.
-// Values are in [-32000, 32000] (sentinel = -32000) so per-dim diff can be ±64000,
-// squared = 4.1e9 which exceeds i32 max. We widen to i32 before sub, square via
-// _mm256_mul_epi32 (i32×i32 → i64), and accumulate in i64 lanes.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn dist_sq_avx2(a: &[i16; SDIMS], b: &[i16; SDIMS]) -> i64 {
-    let av = _mm256_loadu_si256(a.as_ptr() as *const __m256i);
-    let bv = _mm256_loadu_si256(b.as_ptr() as *const __m256i);
+fn clamp01(v: f32) -> f32 { v.clamp(0.0, 1.0) }
 
-    // Sign-extend to i32 (two halves).
-    let av_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(av));
-    let av_hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(av, 1));
-    let bv_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(bv));
-    let bv_hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(bv, 1));
-
-    let d_lo = _mm256_sub_epi32(av_lo, bv_lo);
-    let d_hi = _mm256_sub_epi32(av_hi, bv_hi);
-
-    // _mm256_mul_epi32 reads low i32 of each 64-bit lane and yields i64.
-    // Even lanes: d[0,2,4,6]². Odd lanes via right-shift 32 to move them into the low slot.
-    let lo_even = _mm256_mul_epi32(d_lo, d_lo);
-    let lo_odd = _mm256_mul_epi32(_mm256_srli_epi64(d_lo, 32), _mm256_srli_epi64(d_lo, 32));
-    let hi_even = _mm256_mul_epi32(d_hi, d_hi);
-    let hi_odd = _mm256_mul_epi32(_mm256_srli_epi64(d_hi, 32), _mm256_srli_epi64(d_hi, 32));
-
-    let s1 = _mm256_add_epi64(lo_even, lo_odd);
-    let s2 = _mm256_add_epi64(hi_even, hi_odd);
-    let s = _mm256_add_epi64(s1, s2); // 4 × i64
-
-    let hi128 = _mm256_extracti128_si256(s, 1);
-    let lo128 = _mm256_castsi256_si128(s);
-    let s2x = _mm_add_epi64(lo128, hi128);
-    let s1x = _mm_add_epi64(s2x, _mm_unpackhi_epi64(s2x, s2x));
-    _mm_cvtsi128_si64(s1x)
-}
-
-#[inline]
-fn dist_sq(a: &[i16; SDIMS], b: &[i16; SDIMS]) -> i64 {
-    #[cfg(target_arch = "x86_64")]
-    unsafe { dist_sq_avx2(a, b) }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let mut s = 0i64;
-        for d in 0..SDIMS {
-            let diff = a[d] as i64 - b[d] as i64;
-            s += diff * diff;
-        }
-        s
-    }
-}
-
-// Lower bound on dist_sq(q, x) for any x inside the axis-aligned box [bmin, bmax].
-// If lb >= current K-th best, the cell can be skipped without changing the result.
-#[inline]
-fn lb_bbox(q: &[i16; SDIMS], bmin: &[i16; SDIMS], bmax: &[i16; SDIMS]) -> i64 {
-    let mut s = 0i64;
-    for d in 0..SDIMS {
-        let qd = q[d] as i64;
-        let mn = bmin[d] as i64;
-        let mx = bmax[d] as i64;
-        let diff = if qd < mn { mn - qd } else if qd > mx { qd - mx } else { 0 };
-        s += diff * diff;
-    }
-    s
-}
-
-fn vectorize(req: &Request) -> [i16; SDIMS] {
-    let mut q = [0i16; SDIMS];
+fn vectorize(req: &Request) -> [f32; DIM] {
+    let mut q = [0.0f32; DIM];
     let (req_min, req_h, req_dow) = parse_dt(req.transaction.requested_at);
 
-    q[0] = quantize(req.transaction.amount / 10_000.0);
-    q[1] = quantize(req.transaction.installments as f32 / 12.0);
-    // Fallback to 1.0 (max ratio) when avg_amount is zero/missing so we don't get
-    // +inf or NaN from the division — matches what the reference vectors expect.
+    q[0] = clamp01(req.transaction.amount / 10_000.0);
+    q[1] = clamp01(req.transaction.installments as f32 / 12.0);
     let ratio = if req.customer.avg_amount > 0.0 {
         (req.transaction.amount / req.customer.avg_amount) / 10.0
     } else {
         1.0
     };
-    q[2] = quantize(ratio);
-    q[3] = quantize(req_h as f32 / 23.0);
-    q[4] = quantize(req_dow as f32 / 6.0);
+    q[2] = clamp01(ratio);
+    q[3] = req_h as f32 / 23.0;
+    q[4] = req_dow as f32 / 6.0;
 
     if let Some(lt) = &req.last_transaction {
         let (lt_min, _, _) = parse_dt(lt.timestamp);
         let diff = (req_min - lt_min) as f32;
-        // Clamp negative diff to 0 (clock skew / retried request with earlier last_tx).
-        // Without this, quantize() returns SENTINEL, which is the "no history" marker —
-        // would lose the fact that there IS a last_transaction.
-        q[5] = quantize((diff / 1440.0).max(0.0));
-        q[6] = quantize(lt.km_from_current / 1000.0);
+        q[5] = clamp01(diff / 1440.0);
+        q[6] = clamp01(lt.km_from_current / 1000.0);
     } else {
-        q[5] = SENTINEL;
-        q[6] = SENTINEL;
+        q[5] = SENTINEL_F32;
+        q[6] = SENTINEL_F32;
     }
 
-    
-    q[7] = quantize(req.terminal.km_from_home / 1000.0);
-    q[8] = quantize(req.customer.tx_count_24h as f32 / 20.0);
-    q[9] = if req.terminal.is_online { SCALE_I16 } else { 0 };
-    q[10] = if req.terminal.card_present { SCALE_I16 } else { 0 };
-    q[11] = if req.customer.known_merchants.iter().any(|m| *m == req.merchant.id) { 0 } else { SCALE_I16 };
-    q[12] = quantize(mcc_risk(req.merchant.mcc));
-    q[13] = quantize(req.merchant.avg_amount / 10_000.0);
+    q[7] = clamp01(req.terminal.km_from_home / 1000.0);
+    q[8] = clamp01(req.customer.tx_count_24h as f32 / 20.0);
+    q[9] = if req.terminal.is_online { 1.0 } else { 0.0 };
+    q[10] = if req.terminal.card_present { 1.0 } else { 0.0 };
+    q[11] = if req.customer.known_merchants.iter().any(|m| *m == req.merchant.id) { 0.0 } else { 1.0 };
+    q[12] = mcc_risk(req.merchant.mcc);
+    q[13] = clamp01(req.merchant.avg_amount / 10_000.0);
 
     q
 }
 
+// Compute distance² from query to every centroid in SIMD f32 (8 centroids per iter).
+// Dim-major layout of centroids lets one __m256 load fetch 8 same-dim values across
+// 8 different clusters → 8 lanes process 8 clusters in parallel per dim.
+#[target_feature(enable = "avx2,fma")]
+unsafe fn compute_centroid_dists(q: &[f32; DIM], centroids: *const f32, dists: *mut f32) {
+    // Dim 0: initialize dists with (c - q[0])²
+    let qd = _mm256_set1_ps(q[0]);
+    let mut ci = 0usize;
+    while ci < NUM_CENTROIDS {
+        let cv = _mm256_loadu_ps(centroids.add(ci));
+        let diff = _mm256_sub_ps(cv, qd);
+        _mm256_storeu_ps(dists.add(ci), _mm256_mul_ps(diff, diff));
+        ci += 8;
+    }
+    // Dims 1..DIM: accumulate via FMA
+    for d in 1..DIM {
+        let qd = _mm256_set1_ps(q[d]);
+        let base = d * NUM_CENTROIDS;
+        let mut ci = 0usize;
+        while ci < NUM_CENTROIDS {
+            let cv = _mm256_loadu_ps(centroids.add(base + ci));
+            let diff = _mm256_sub_ps(cv, qd);
+            let acc = _mm256_loadu_ps(dists.add(ci));
+            _mm256_storeu_ps(dists.add(ci), _mm256_fmadd_ps(diff, diff, acc));
+            ci += 8;
+        }
+    }
+}
+
+// Keep the N closest centroid indices by distance (ascending sort).
+// Linear pass over NUM_CENTROIDS with insertion when a new value beats the worst.
 #[inline]
-fn scan_cell(q: &[i16; SDIMS], ci: u32, ds: &Dataset, top_k: &mut [(i64, u8); K]) {
-    let start = ds.offsets[ci as usize] as usize;
-    let end = ds.offsets[ci as usize + 1] as usize;
-    for vi in start..end {
-        let d = dist_sq(q, &ds.vecs[vi]);
-        if d < top_k[K - 1].0 {
-            top_k[K - 1] = (d, ds.labels[vi]);
-            for i in (1..K).rev() {
-                if top_k[i].0 < top_k[i - 1].0 {
-                    top_k.swap(i, i - 1);
+fn top_n_from_dists<const N: usize>(dists: &[f32]) -> [u32; N] {
+    let mut top_dists = [f32::INFINITY; N];
+    let mut top_idx = [0u32; N];
+    for ci in 0..NUM_CENTROIDS {
+        let d = dists[ci];
+        if d < top_dists[N - 1] {
+            let pos = top_dists.partition_point(|&x| x < d);
+            top_dists[pos..N].rotate_right(1);
+            top_dists[pos] = d;
+            top_idx[pos..N].rotate_right(1);
+            top_idx[pos] = ci as u32;
+        }
+    }
+    top_idx
+}
+
+// Distance² from query to each of 8 vectors in a block, all dims, with early exit
+// after 7 dims if all 8 lanes are already ≥ threshold (none can beat current top-K).
+// Returns false if early-exited; out[] is meaningful only when returning true.
+#[target_feature(enable = "avx2,fma")]
+unsafe fn scan_block_to_dists(
+    block_ptr: *const i16,
+    q_vecs: &[__m256; DIM],
+    scale_inv: __m256,
+    threshold: __m256,
+    out: &mut [f32; 8],
+) -> bool {
+    let mut acc = _mm256_setzero_ps();
+    for d in 0..7 {
+        let raw = _mm_loadu_si128(block_ptr.add(d * BLOCK_SIZE) as *const __m128i);
+        let f32_vals = _mm256_mul_ps(
+            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(raw)),
+            scale_inv,
+        );
+        let diff = _mm256_sub_ps(f32_vals, q_vecs[d]);
+        acc = _mm256_fmadd_ps(diff, diff, acc);
+    }
+    if _mm256_movemask_ps(_mm256_cmp_ps(acc, threshold, _CMP_LT_OQ)) == 0 {
+        return false;
+    }
+    for d in 7..DIM {
+        let raw = _mm_loadu_si128(block_ptr.add(d * BLOCK_SIZE) as *const __m128i);
+        let f32_vals = _mm256_mul_ps(
+            _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(raw)),
+            scale_inv,
+        );
+        let diff = _mm256_sub_ps(f32_vals, q_vecs[d]);
+        acc = _mm256_fmadd_ps(diff, diff, acc);
+    }
+    _mm256_storeu_ps(out.as_mut_ptr(), acc);
+    true
+}
+
+#[target_feature(enable = "avx2,fma")]
+unsafe fn scan_cluster(
+    ci: u32,
+    ds: &Dataset,
+    q_vecs: &[__m256; DIM],
+    scale_inv: __m256,
+    top_k: &mut [(f32, u8); K],
+) {
+    let block_start = *ds.offsets.as_ptr().add(ci as usize) as usize;
+    let block_end = *ds.offsets.as_ptr().add(ci as usize + 1) as usize;
+    let blocks_ptr = ds.blocks.as_ptr();
+    let labels_ptr = ds.labels.as_ptr();
+
+    let mut dists_buf = [0.0f32; 8];
+    for block_idx in block_start..block_end {
+        let threshold = _mm256_set1_ps(top_k[K - 1].0);
+        let block_ptr = blocks_ptr.add(block_idx * DIM * BLOCK_SIZE);
+        if !scan_block_to_dists(block_ptr, q_vecs, scale_inv, threshold, &mut dists_buf) {
+            continue;
+        }
+        let label_base = block_idx * BLOCK_SIZE;
+        for slot in 0..BLOCK_SIZE {
+            let d = dists_buf[slot];
+            if d < top_k[K - 1].0 {
+                let label = *labels_ptr.add(label_base + slot);
+                top_k[K - 1] = (d, label);
+                for i in (1..K).rev() {
+                    if top_k[i].0 < top_k[i - 1].0 {
+                        top_k.swap(i, i - 1);
+                    }
                 }
             }
         }
     }
 }
 
-fn score(q: &[i16; SDIMS]) -> u8 {
+fn score(q: &[f32; DIM]) -> u8 {
     let ds = DATASET.get().unwrap();
 
-    // Pre-rank FULL_NPROBE centroids once (cheap: just dist + insertion sort of size 24).
-    let mut top_cells = [(i64::MAX, 0u32); FULL_NPROBE];
-    for (ci, c) in ds.centroids.iter().enumerate() {
-        let d = dist_sq(q, c);
-        if d < top_cells[FULL_NPROBE - 1].0 {
-            top_cells[FULL_NPROBE - 1] = (d, ci as u32);
-            for i in (1..FULL_NPROBE).rev() {
-                if top_cells[i].0 < top_cells[i - 1].0 {
-                    top_cells.swap(i, i - 1);
-                }
-            }
+    unsafe {
+        let scale_inv = _mm256_set1_ps(SCALE_INV);
+        let mut q_vecs = [_mm256_setzero_ps(); DIM];
+        for d in 0..DIM {
+            q_vecs[d] = _mm256_set1_ps(q[d]);
         }
-    }
 
-    let mut top_k = [(i64::MAX, 0u8); K];
+        // Distance from query to all NUM_CENTROIDS centroids (single SIMD pass).
+        let mut dists = [0.0f32; NUM_CENTROIDS];
+        compute_centroid_dists(q, ds.centroids.as_ptr(), dists.as_mut_ptr());
 
-    // Fast tier: scan only the FAST_NPROBE closest cells.
-    for &(_, ci) in &top_cells[..FAST_NPROBE] {
-        scan_cell(q, ci, ds, &mut top_k);
-    }
-    let frauds: u8 = top_k.iter().map(|&(_, l)| l).sum();
+        // Closest FULL_NPROBE centroids; the first FAST_NPROBE of these form the FAST tier.
+        let probes = top_n_from_dists::<FULL_NPROBE>(&dists);
 
-    // Only unanimous (0/5 or 5/5) skips full scan. Anything 1..=4 is borderline.
-    if frauds == 0 || frauds == 5 {
-        return frauds;
-    }
-
-    // Borderline (1..=4): expand into the remaining cells, pruned by each cell's bbox.
-    // After FAST, top_k is full → top_k[K-1].0 is a real bound. Each scan tightens it.
-    let mut worst = top_k[K - 1].0;
-    for &(_, ci) in &top_cells[FAST_NPROBE..] {
-        let cu = ci as usize;
-        if lb_bbox(q, &ds.bbox_min[cu], &ds.bbox_max[cu]) >= worst {
-            continue;
+        let mut top_k = [(f32::INFINITY, 0u8); K];
+        for &ci in &probes[..FAST_NPROBE] {
+            scan_cluster(ci, ds, &q_vecs, scale_inv, &mut top_k);
         }
-        scan_cell(q, ci, ds, &mut top_k);
-        worst = top_k[K - 1].0;
+        let frauds: u8 = top_k.iter().map(|&(_, l)| l).sum();
+
+        if frauds == 0 || frauds == 5 {
+            return frauds;
+        }
+
+        for &ci in &probes[FAST_NPROBE..] {
+            scan_cluster(ci, ds, &q_vecs, scale_inv, &mut top_k);
+        }
+        top_k.iter().map(|&(_, l)| l).sum()
     }
-    top_k.iter().map(|&(_, l)| l).sum()
 }
 
 // THRESHOLD = 0.6 → approved if frauds (out of K=5) is 0, 1 or 2.
