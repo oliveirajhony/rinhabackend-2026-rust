@@ -1,0 +1,28 @@
+services:
+  api1: &api
+    image: oliveirajhony/rinha-2026-rust:latest
+    networks: [rinha]
+    deploy:
+      resources:
+        limits: { cpus: "0.35", memory: "150MB" }
+
+  api2:
+    <<: *api
+
+  lb:
+    image: oliveirajhony/rinha-2026-rust:latest
+    entrypoint: ["/lb"]
+    environment:
+      BIND: 0.0.0.0:9999
+      BACKENDS: api1:8080,api2:8080
+    ports:
+      - "9999:9999"
+    depends_on: [api1, api2]
+    networks: [rinha]
+    deploy:
+      resources:
+        limits: { cpus: "0.30", memory: "50MB" }
+
+networks:
+  rinha:
+    driver: bridge
