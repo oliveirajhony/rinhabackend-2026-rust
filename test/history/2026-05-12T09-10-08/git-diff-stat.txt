@@ -1,4 +1,0 @@
- .../rinha-backend-2026/rinha-2026-rust/.gitignore  |  4 +++
- .../rinha-2026-rust/src/bin/preprocess.rs          | 23 ++++++++++++++-
- .../rinha-backend-2026/rinha-2026-rust/src/main.rs | 34 ++++++++++++++++++++--
- 3 files changed, 58 insertions(+), 3 deletions(-)

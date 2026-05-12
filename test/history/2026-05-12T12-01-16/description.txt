@@ -1,0 +1,1 @@
+bbox revival em layout f32 + FULL_NPROBE 80→150.

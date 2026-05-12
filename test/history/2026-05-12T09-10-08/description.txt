@@ -1,0 +1,1 @@
+bbox pruning aplicado no caminho FULL (borderline) do `score()`.

@@ -1,2 +1,0 @@
- exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs | 14 ++++++++++++--
- 1 file changed, 12 insertions(+), 2 deletions(-)

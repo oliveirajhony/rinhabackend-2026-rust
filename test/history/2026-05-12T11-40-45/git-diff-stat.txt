@@ -1,3 +1,0 @@
- .../rinha-2026-rust/src/bin/preprocess.rs          | 118 +++----
- .../rinha-backend-2026/rinha-2026-rust/src/main.rs | 357 +++++++++++----------
- 2 files changed, 243 insertions(+), 232 deletions(-)

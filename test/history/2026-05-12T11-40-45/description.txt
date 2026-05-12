@@ -1,0 +1,1 @@
+Reescrita do scan IVF para SIMD f32 block-major com early exit.

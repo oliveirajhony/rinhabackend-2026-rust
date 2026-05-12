@@ -1,0 +1,1 @@
+fix defensivo em `vectorize()` (dim 2 e dim 5).
