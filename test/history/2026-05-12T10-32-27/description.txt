@@ -1,1 +1,0 @@
-LB custom em Rust (TCP round-robin com `copy_bidirectional`, sem HAProxy).

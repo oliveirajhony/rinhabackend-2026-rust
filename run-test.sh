@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Roda k6 com dashboard ao vivo e arquiva o resultado em test/history/<timestamp>/.
-# Uso: ./run-test.sh "descricao da mudanca desse run"
+# Uso: ./run-test.sh "descricao opcional pra log do terminal"
 #
-# O history guarda o minimo necessario pra entender depois o que foi rodado:
-#   - description.txt   : 1 linha com a descricao da mudanca
-#   - results.json      : output oficial do test.js (scoring completo)
-#   - git-head.txt      : commit hash no momento do run
-#   - git-diff.patch    : presente apenas quando working tree estava dirty
+# Por run, o history guarda:
+#   - results.json   : scoring completo (committed)
+#   - report.html    : snapshot do dashboard k6 (gitignored, local)
+#   - k6.log         : log textual do run (gitignored, local)
 #
-# Arquivos transientes do k6 (report.html, k6.log, test/last-run.log) ficam
-# locais no git (.gitignore) e sao limpos no fim de cada run.
+# Descricao + estado do codigo vem do git commit que adicionou esse history
+# ao repo. Pra contexto: `git log -- test/history/<ts>/`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,14 +19,7 @@ TS="$(date +%Y-%m-%dT%H-%M-%S)"
 HIST_DIR="test/history/$TS"
 mkdir -p "$HIST_DIR"
 
-# Snapshot do estado do repo
-echo "$NOTE" > "$HIST_DIR/description.txt"
-git rev-parse HEAD > "$HIST_DIR/git-head.txt" 2>/dev/null || true
-DIFF_PATCH=$(git diff HEAD 2>/dev/null || true)
-if [ -n "$DIFF_PATCH" ]; then
-  echo "$DIFF_PATCH" > "$HIST_DIR/git-diff.patch"
-fi
-
+echo "=> ${NOTE:-(sem descricao)}"
 echo "=> dashboard: http://localhost:5665"
 echo "=> arquivando em: $HIST_DIR"
 
@@ -46,9 +38,6 @@ import json, sys
 print(json.load(open(sys.argv[1]))["scoring"]["final_score"])
 PY
 )
-
-# Limpa transientes locais (todos no .gitignore, so ocupam disco)
-rm -f test/last-run.log
 
 echo
 echo "=> arquivado: $HIST_DIR"
