@@ -14,8 +14,11 @@ const SENTINEL: i16 = -32000;
 const NUM_CENTROIDS: usize = 4096;
 // 2-stage adaptive probe: most queries decided by FAST cells (clear majority).
 // Only borderline cases pay for FULL scan.
-const FAST_NPROBE: usize = 14;
-const FULL_NPROBE: usize = 80;
+// Measurements (instrumented build, 54k requests): FAST decides 96%, bbox prunes
+// 91% of FULL cells. So FULL_NPROBE can be raised almost for free; FAST_NPROBE
+// dominates per-request CPU since every request scans those cells.
+const FAST_NPROBE: usize = 20;
+const FULL_NPROBE: usize = 150;
 const K: usize = 5;
 const THRESHOLD: f32 = 0.6;
 
