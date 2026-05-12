@@ -1,0 +1,31 @@
+diff --git a/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs b/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+index 96986db..24bdc09 100644
+--- a/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
++++ b/exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+@@ -213,14 +213,24 @@ fn vectorize(req: &Request) -> [i16; SDIMS] {
+ 
+     q[0] = quantize(req.transaction.amount / 10_000.0);
+     q[1] = quantize(req.transaction.installments as f32 / 12.0);
+-    q[2] = quantize((req.transaction.amount / req.customer.avg_amount) / 10.0);
++    // Fallback to 1.0 (max ratio) when avg_amount is zero/missing so we don't get
++    // +inf or NaN from the division — matches what the reference vectors expect.
++    let ratio = if req.customer.avg_amount > 0.0 {
++        (req.transaction.amount / req.customer.avg_amount) / 10.0
++    } else {
++        1.0
++    };
++    q[2] = quantize(ratio);
+     q[3] = quantize(req_h as f32 / 23.0);
+     q[4] = quantize(req_dow as f32 / 6.0);
+ 
+     if let Some(lt) = &req.last_transaction {
+         let (lt_min, _, _) = parse_dt(lt.timestamp);
+         let diff = (req_min - lt_min) as f32;
+-        q[5] = quantize(diff / 1440.0);
++        // Clamp negative diff to 0 (clock skew / retried request with earlier last_tx).
++        // Without this, quantize() returns SENTINEL, which is the "no history" marker —
++        // would lose the fact that there IS a last_transaction.
++        q[5] = quantize((diff / 1440.0).max(0.0));
+         q[6] = quantize(lt.km_from_current / 1000.0);
+     } else {
+         q[5] = SENTINEL;
