@@ -379,8 +379,10 @@ fn parse_content_length(headers: &[u8]) -> usize {
     0
 }
 
-async fn handle_conn(mut socket: tokio::net::TcpStream) {
-    let _ = socket.set_nodelay(true);
+async fn handle_conn<S>(mut socket: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
 
@@ -430,14 +432,30 @@ async fn main() {
     let path = std::env::var("DATASET").unwrap_or_else(|_| "dataset.bin".into());
     init_dataset(&path);
 
-    let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
-
-    loop {
-        let (socket, _) = match listener.accept().await {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
-        tokio::spawn(handle_conn(socket));
+    // SOCKET env var = Unix Domain Socket path (tmpfs ideal). Falls back to TCP via BIND.
+    if let Ok(sock_path) = std::env::var("SOCKET") {
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = tokio::net::UnixListener::bind(&sock_path)
+            .unwrap_or_else(|e| panic!("bind unix {}: {}", sock_path, e));
+        eprintln!("api: listening on unix:{}", sock_path);
+        loop {
+            let (socket, _) = match listener.accept().await {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            tokio::spawn(handle_conn(socket));
+        }
+    } else {
+        let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+        let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
+        eprintln!("api: listening on tcp:{}", bind);
+        loop {
+            let (socket, _) = match listener.accept().await {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            let _ = socket.set_nodelay(true);
+            tokio::spawn(handle_conn(socket));
+        }
     }
 }

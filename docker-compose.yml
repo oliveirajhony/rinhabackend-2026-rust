@@ -1,20 +1,34 @@
 services:
-  api1: &api
+  api1:
     build: .
     networks: [rinha]
+    volumes:
+      - sockets:/sock
+    environment:
+      SOCKET: /sock/api1.sock
     deploy:
       resources:
         limits: { cpus: "0.40", memory: "160MB" }
 
   api2:
-    <<: *api
+    build: .
+    networks: [rinha]
+    volumes:
+      - sockets:/sock
+    environment:
+      SOCKET: /sock/api2.sock
+    deploy:
+      resources:
+        limits: { cpus: "0.40", memory: "160MB" }
 
   lb:
     build: .
     entrypoint: ["/lb"]
+    volumes:
+      - sockets:/sock
     environment:
       BIND: 0.0.0.0:9999
-      BACKENDS: api1:8080,api2:8080
+      BACKENDS: /sock/api1.sock,/sock/api2.sock
     ports:
       - "9999:9999"
     depends_on: [api1, api2]
@@ -22,6 +36,12 @@ services:
     deploy:
       resources:
         limits: { cpus: "0.20", memory: "30MB" }
+
+volumes:
+  sockets:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
 
 networks:
   rinha:
