@@ -16,6 +16,7 @@ RUN ./preprocess refs.json.gz dataset.bin && rm refs.json.gz preprocess
 
 FROM gcr.io/distroless/cc-debian12
 COPY --from=builder /build/target/release/rinha-2026 /app
+COPY --from=builder /build/target/release/lb /lb
 COPY --from=preprocess /work/dataset.bin /dataset.bin
 ENV DATASET=/dataset.bin
 ENV BIND=0.0.0.0:8080
