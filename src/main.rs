@@ -3,15 +3,9 @@ use std::sync::OnceLock;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-use axum::{
-    body::Bytes,
-    http::header,
-    response::IntoResponse,
-    routing::{get, post},
-    Router,
-};
 use memmap2::{Mmap, MmapOptions};
 use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const SDIMS: usize = 16;          // stored dims = 14 logical + 2 zero padding (256-bit SIMD friendly)
 const SCALE: f32 = 32000.0;
@@ -303,32 +297,108 @@ fn score(q: &[i16; SDIMS]) -> u8 {
     top_k.iter().map(|&(_, l)| l).sum()
 }
 
-const RESPONSES: [&str; 6] = [
-    r#"{"approved":true,"fraud_score":0}"#,    // 0/5
-    r#"{"approved":true,"fraud_score":0.2}"#,  // 1/5
-    r#"{"approved":true,"fraud_score":0.4}"#,  // 2/5
-    r#"{"approved":false,"fraud_score":0.6}"#, // 3/5
-    r#"{"approved":false,"fraud_score":0.8}"#, // 4/5
-    r#"{"approved":false,"fraud_score":1}"#,   // 5/5
-];
-
-async fn ready() -> &'static str { "ok" }
-
 // THRESHOLD = 0.6 → approved if frauds (out of K=5) is 0, 1 or 2.
 const _: () = assert!(K == 5 && THRESHOLD == 0.6);
 
-async fn fraud_score(body: Bytes) -> impl IntoResponse {
-    let frauds = match sonic_rs::from_slice::<Request>(&body) {
-        // Parse failed → reply 200 with the most lenient fallback so it counts as a
-        // false-positive/negative (weight 1 or 3), not an HTTP error (weight 5).
-        Err(_) => 0u8,
-        Ok(req) => {
-            let q = vectorize(&req);
-            score(&q)
+// Pre-built HTTP/1.1 responses: status + headers + body in one slice, written in a
+// single write_all per request. Content-length is hardcoded to match the body.
+const FRAUD_RESPONSES: [&[u8]; 6] = [
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 33\r\n\r\n{\"approved\":true,\"fraud_score\":0}",
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 35\r\n\r\n{\"approved\":true,\"fraud_score\":0.2}",
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 35\r\n\r\n{\"approved\":true,\"fraud_score\":0.4}",
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 36\r\n\r\n{\"approved\":false,\"fraud_score\":0.6}",
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 36\r\n\r\n{\"approved\":false,\"fraud_score\":0.8}",
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 34\r\n\r\n{\"approved\":false,\"fraud_score\":1}",
+];
+
+const READY_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nok";
+
+const NOT_FOUND_RESPONSE: &[u8] =
+    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
+
+#[inline]
+fn find_headers_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+}
+
+// Case-insensitive scan for `content-length: N` in the header block. The k6 client
+// always sends this header in lowercase, but we tolerate any case.
+#[inline]
+fn parse_content_length(headers: &[u8]) -> usize {
+    const NEEDLE: &[u8] = b"content-length:";
+    let n = NEEDLE.len();
+    if headers.len() < n { return 0; }
+    let mut i = 0;
+    while i + n <= headers.len() {
+        let mut ok = true;
+        for j in 0..n {
+            if headers[i + j].to_ascii_lowercase() != NEEDLE[j] {
+                ok = false;
+                break;
+            }
         }
-    };
-    let body = RESPONSES[frauds.min(5) as usize];
-    ([(header::CONTENT_TYPE, "application/json")], body)
+        if ok {
+            let mut j = i + n;
+            while j < headers.len() && (headers[j] == b' ' || headers[j] == b'\t') {
+                j += 1;
+            }
+            let mut x = 0usize;
+            while j < headers.len() && headers[j].is_ascii_digit() {
+                x = x * 10 + (headers[j] - b'0') as usize;
+                j += 1;
+            }
+            return x;
+        }
+        i += 1;
+    }
+    0
+}
+
+async fn handle_conn(mut socket: tokio::net::TcpStream) {
+    let _ = socket.set_nodelay(true);
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+
+    loop {
+        let header_end = loop {
+            if let Some(p) = find_headers_end(&buf) {
+                break p;
+            }
+            match socket.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        };
+        let cl = parse_content_length(&buf[..header_end]);
+        while buf.len() < header_end + cl {
+            match socket.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+
+        let response: &[u8] = if buf.starts_with(b"POST") {
+            let body = &buf[header_end..header_end + cl];
+            let frauds = match sonic_rs::from_slice::<Request>(body) {
+                // Parse failed → most lenient fallback so it counts as a FP/FN
+                // (weight 1 or 3), not an HTTP error (weight 5).
+                Err(_) => 0u8,
+                Ok(req) => score(&vectorize(&req)),
+            };
+            FRAUD_RESPONSES[frauds.min(5) as usize]
+        } else if buf.starts_with(b"GET ") {
+            READY_RESPONSE
+        } else {
+            NOT_FOUND_RESPONSE
+        };
+
+        if socket.write_all(response).await.is_err() {
+            return;
+        }
+
+        buf.drain(..header_end + cl);
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -337,10 +407,13 @@ async fn main() {
     init_dataset(&path);
 
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
-    let app = Router::new()
-        .route("/ready", get(ready))
-        .route("/fraud-score", post(fraud_score));
-
     let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+
+    loop {
+        let (socket, _) = match listener.accept().await {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        tokio::spawn(handle_conn(socket));
+    }
 }
