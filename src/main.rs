@@ -6,17 +6,20 @@ use memmap2::{Mmap, MmapOptions};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const DIM: usize = 14;
 const BLOCK_SIZE: usize = 8;
 const SCALE: f32 = 32000.0;
 const SCALE_INV: f32 = 1.0 / SCALE;
 const SENTINEL_F32: f32 = -1.0; // matches preprocess SENTINEL=-32000 dequantized
-const NUM_CENTROIDS: usize = 4096;
-// FAST decides 96% of requests (measured); FULL only fires when borderline.
-// Without bbox prune, FULL_NPROBE stays larger because each cluster scan is faster
-// now (block-major SIMD + early exit). FULL >= FAST is required by the score loop.
-const FAST_NPROBE: usize = 26;
-const FULL_NPROBE: usize = 80;
+const NUM_CENTROIDS: usize = 8192;
+// FAST decides ~96% dos requests; FULL so fires quando borderline. K dobrado
+// (4096 -> 8192) deixa clusters menores; bumpamos NPROBEs proporcionalmente pra
+// manter cobertura. Block early-exit corta custo de scan dentro de cada cluster.
+const FAST_NPROBE: usize = 40;
+const FULL_NPROBE: usize = 120;
 const K: usize = 5;
 const THRESHOLD: f32 = 0.6;
 
@@ -266,6 +269,13 @@ unsafe fn scan_cluster(
 
     let mut dists_buf = [0.0f32; 8];
     for block_idx in block_start..block_end {
+        // Prefetch block 8 a frente em ambas as metades (cada bloco = 224 bytes, ~4 cache lines).
+        let prefetch_idx = block_idx + 8;
+        if prefetch_idx < block_end {
+            let p = blocks_ptr.add(prefetch_idx * DIM * BLOCK_SIZE) as *const i8;
+            _mm_prefetch(p, _MM_HINT_T0);
+            _mm_prefetch(p.add(128), _MM_HINT_T0);
+        }
         let threshold = _mm256_set1_ps(top_k[K - 1].0);
         let block_ptr = blocks_ptr.add(block_idx * DIM * BLOCK_SIZE);
         if !scan_block_to_dists(block_ptr, q_vecs, scale_inv, threshold, &mut dists_buf) {

@@ -12,6 +12,7 @@ flate2 = "1"
 rand = "0.8"
 bytemuck = "1"
 memmap2 = "0.9"
+mimalloc = { version = "0.1", default-features = false }
 
 [profile.release]
 lto = "fat"
