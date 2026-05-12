@@ -1,0 +1,6 @@
+ M exemplo/rinha-backend-2026/rinha-2026-rust/src/bin/preprocess.rs
+ M exemplo/rinha-backend-2026/rinha-2026-rust/src/main.rs
+?? exemplo/.claude/
+?? exemplo/ex-back/
+?? exemplo/finance-bi/
+?? exemplo/rinha-backend-2026/rinha-2026-rust/test/history/2026-05-12T12-01-16/
