@@ -9,8 +9,10 @@ use serde::Deserialize;
 const DIM: usize = 14;            // logical dims stored in blocks
 const SDIMS: usize = 16;          // SIMD-padded internal dim count used only inside k-means
 const BLOCK_SIZE: usize = 8;
-const SCALE: f32 = 32000.0;
-const SENTINEL: i16 = -32000;
+// SCALE=10000 (não 32000): valores round4 do gerador quantizam EXATAMENTE em
+// inteiros sem erro de truncamento. Detalhes em src/main.rs.
+const SCALE: f32 = 10000.0;
+const SENTINEL: i16 = -10000;
 const NUM_CENTROIDS: usize = 8192;
 const SAMPLE_SIZE: usize = 50_000;
 const KMEANS_ITERS: usize = 8;
@@ -26,7 +28,9 @@ fn quantize(v: f32) -> i16 {
     if v < 0.0 {
         SENTINEL
     } else {
-        (v.clamp(0.0, 1.0) * SCALE) as i16
+        // .round() crítico: com SCALE=10000 e f32, valores como 0.0056 podem
+        // virar 55.9999... e truncar pra 55 (deveria ser 56). Round corrige.
+        (v.clamp(0.0, 1.0) * SCALE).round() as i16
     }
 }
 
@@ -155,6 +159,29 @@ fn main() {
         cluster_vecs[a as usize].push(i);
     }
 
+    // Bounding box (min/max por dim) por cluster, em i16 quantizado (mesma escala
+    // dos vetores). Usado em runtime pra calcular lower bound da distância da
+    // query ao cluster e pular clusters inteiros sem escanear nenhum bloco.
+    // Layout: cluster-major, bb[ci * DIM + d].
+    let mut bbox_min = vec![i16::MAX; NUM_CENTROIDS * DIM];
+    let mut bbox_max = vec![i16::MIN; NUM_CENTROIDS * DIM];
+    for ci in 0..NUM_CENTROIDS {
+        for &vi in &cluster_vecs[ci] {
+            for d in 0..DIM {
+                let v = data[vi * SDIMS + d];
+                if v < bbox_min[ci * DIM + d] { bbox_min[ci * DIM + d] = v; }
+                if v > bbox_max[ci * DIM + d] { bbox_max[ci * DIM + d] = v; }
+            }
+        }
+        // Cluster vazio (raro): zera bbox pra não dar lower-bound infinito.
+        if cluster_vecs[ci].is_empty() {
+            for d in 0..DIM {
+                bbox_min[ci * DIM + d] = 0;
+                bbox_max[ci * DIM + d] = 0;
+            }
+        }
+    }
+
     // Block offsets in BLOCK units (one block holds BLOCK_SIZE vectors).
     let mut block_offsets = vec![0u32; NUM_CENTROIDS + 1];
     for ci in 0..NUM_CENTROIDS {
@@ -199,12 +226,14 @@ fn main() {
 
     let mut out = BufWriter::new(File::create(&output).expect("create output"));
     out.write_all(b"RNHA").unwrap();
-    out.write_all(&3u32.to_le_bytes()).unwrap();
+    out.write_all(&4u32.to_le_bytes()).unwrap();  // version 4: + bbox sections
     out.write_all(&(NUM_CENTROIDS as u32).to_le_bytes()).unwrap();
     out.write_all(&(total_blocks as u32).to_le_bytes()).unwrap();
     out.write_all(&(DIM as u32).to_le_bytes()).unwrap();
     out.write_all(&(BLOCK_SIZE as u32).to_le_bytes()).unwrap();
     out.write_all(bytemuck::cast_slice(&centroids_t)).unwrap();
+    out.write_all(bytemuck::cast_slice(&bbox_min)).unwrap();
+    out.write_all(bytemuck::cast_slice(&bbox_max)).unwrap();
     out.write_all(bytemuck::cast_slice(&block_offsets)).unwrap();
     out.write_all(bytemuck::cast_slice(&blocks_i16)).unwrap();
     out.write_all(&labels_padded).unwrap();
